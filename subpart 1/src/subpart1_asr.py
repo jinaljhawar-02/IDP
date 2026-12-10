@@ -288,20 +288,23 @@ class HindiWhisperTranscriber:
         return transcript, cleaned_segments, detected_duration
 
 
-_TRANSCRIBER_CACHE: Dict[Tuple[str, str], HindiWhisperTranscriber] = {}
+_TRANSCRIBER_CACHE: Dict[Tuple[str, str, int], HindiWhisperTranscriber] = {}
 
 
 def get_transcriber(
     model_size: str = "small",
     device: Optional[str] = None,
+    beam_size: Optional[int] = None,
 ) -> HindiWhisperTranscriber:
     """Return a cached Whisper transcriber instance."""
     resolved_device = detect_device(device)
-    key = (model_size, resolved_device)
+    resolved_beam = beam_size if beam_size is not None else (5 if resolved_device == "cuda" else 1)
+    key = (model_size, resolved_device, resolved_beam)
     if key not in _TRANSCRIBER_CACHE:
         _TRANSCRIBER_CACHE[key] = HindiWhisperTranscriber(
             model_size=model_size,
             device=resolved_device,
+            beam_size=resolved_beam,
         )
     return _TRANSCRIBER_CACHE[key]
 
@@ -313,6 +316,7 @@ def extract_and_transcribe(
     keep_audio: bool = False,
     output_dir: Path | str = "downloads",
     device: Optional[str] = None,
+    beam_size: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Public contract function for Subpart 1.
 
@@ -324,7 +328,11 @@ def extract_and_transcribe(
 
     try:
         extraction = download_youtube_audio(youtube_url, output_dir=output_dir)
-        transcriber = get_transcriber(model_size=model_size, device=device)
+        transcriber = get_transcriber(
+            model_size=model_size,
+            device=device,
+            beam_size=beam_size,
+        )
         transcript, segments, detected_duration = transcriber.transcribe_audio_file(
             extraction.audio_path,
             language=language,
@@ -360,6 +368,7 @@ def transcribe_local_file(
     model_size: str = "small",
     language: str = "hi",
     device: Optional[str] = None,
+    beam_size: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Transcribe a local audio/video file using the exact same output contract."""
     src_path = Path(audio_file)
@@ -371,7 +380,7 @@ def transcribe_local_file(
         wav_path = Path(tmp_dir) / "normalized.wav"
         convert_to_16k_mono_wav(src_path, wav_path)
 
-        transcriber = get_transcriber(model_size=model_size, device=device)
+        transcriber = get_transcriber(model_size=model_size, device=device, beam_size=beam_size)
         transcript, segments, detected_duration = transcriber.transcribe_audio_file(
             wav_path,
             language=language,
@@ -408,6 +417,12 @@ def main() -> None:
         help="Whisper model size (tiny, base, small, medium, large-v3).",
     )
     parser.add_argument("--language", type=str, default="hi")
+    parser.add_argument(
+        "--beam-size",
+        type=int,
+        default=None,
+        help="Decoding beam size (higher improves accuracy, e.g. 5; default: 1 on CPU, 5 on GPU).",
+    )
     parser.add_argument("--keep-audio", action="store_true")
     parser.add_argument("--output-json", type=str, default="")
     args = parser.parse_args()
@@ -418,12 +433,14 @@ def main() -> None:
             model_size=args.model_size,
             language=args.language,
             keep_audio=args.keep_audio,
+            beam_size=args.beam_size,
         )
     else:
         result = transcribe_local_file(
             args.audio_file,
             model_size=args.model_size,
             language=args.language,
+            beam_size=args.beam_size,
         )
 
     print(f"Title: {result['title']}")
