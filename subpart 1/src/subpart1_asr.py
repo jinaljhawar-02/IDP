@@ -36,25 +36,54 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _DISALLOWED_SCRIPT_RE = re.compile(r"[^\x20-\x7E\u0900-\u097F\u2013\u2014\u2018-\u201D]")
 
 
+def collapse_repeated_ngrams(text: str, max_repeats: int = 2) -> str:
+    """Collapse runaway word/phrase repetitions inside a single Whisper segment."""
+    words = text.split()
+    if len(words) <= max_repeats:
+        return text
+
+    # First collapse 1-word and 2-word consecutive loops (e.g. "तो तो तो", "बागा लिए बागा लिए").
+    for ngram_len in (1, 2, 3):
+        collapsed: List[str] = []
+        i = 0
+        while i < len(words):
+            ngram = words[i : i + ngram_len]
+            if len(ngram) < ngram_len:
+                collapsed.extend(words[i:])
+                break
+            repeats = 1
+            while words[i + repeats * ngram_len : i + (repeats + 1) * ngram_len] == ngram:
+                repeats += 1
+            if repeats > max_repeats:
+                collapsed.extend(ngram * max_repeats)
+                i += repeats * ngram_len
+            else:
+                collapsed.append(words[i])
+                i += 1
+        words = collapsed
+
+    return " ".join(words)
+
+
 def normalize_transcript_text(text: str) -> str:
-    """Drop tokens containing broken/foreign hallucination chars and collapse whitespace."""
+    """Drop foreign hallucination tokens, collapse whitespace, and cap loops."""
     tokens = [
         tok
         for tok in _WHITESPACE_RE.split(text.strip())
         if tok and not _DISALLOWED_SCRIPT_RE.search(tok)
     ]
-    return " ".join(tokens)
+    return collapse_repeated_ngrams(" ".join(tokens))
 
 
 def _is_low_quality_segment(seg: Dict[str, Any]) -> bool:
-    """Filter out obvious silence/loop hallucinations without dropping real speech."""
+    """Filter out obvious silence or high-compression-ratio loop hallucinations."""
     no_speech_prob = float(seg.get("no_speech_prob", 0.0) or 0.0)
     avg_logprob = float(seg.get("avg_logprob", 0.0) or 0.0)
     compression_ratio = float(seg.get("compression_ratio", 1.0) or 1.0)
 
     if no_speech_prob >= 0.85 and avg_logprob <= -0.9:
         return True
-    if compression_ratio >= 2.8 and avg_logprob <= -0.8:
+    if compression_ratio >= 2.4:
         return True
     return False
 
@@ -191,7 +220,6 @@ class HindiWhisperTranscriber:
         transcribe_kwargs: Dict[str, Any] = {
             "task": "transcribe",
             "fp16": use_fp16,
-            "temperature": (0.0, 0.2),
             "compression_ratio_threshold": 2.4,
             "logprob_threshold": -1.0,
             "no_speech_threshold": 0.6,
@@ -202,8 +230,6 @@ class HindiWhisperTranscriber:
             transcribe_kwargs["language"] = whisper_lang
         if self.beam_size > 1:
             transcribe_kwargs["beam_size"] = self.beam_size
-        else:
-            transcribe_kwargs["best_of"] = 1
 
         result = self.model.transcribe(waveform, **transcribe_kwargs)
 

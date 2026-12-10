@@ -129,10 +129,16 @@ def test_deduplicate_drops_low_confidence_and_high_compression_segments() -> Non
     segments = [
         {"start": 0.0, "end": 2.0, "text": "आज हम सीखेंगे", "no_speech_prob": 0.1, "avg_logprob": -0.3},
         {"start": 2.0, "end": 4.0, "text": "म्यूजिक शोर", "no_speech_prob": 0.90, "avg_logprob": -1.1},
-        {"start": 4.0, "end": 6.0, "text": "बार बार बार", "compression_ratio": 3.0, "avg_logprob": -1.0},
+        {"start": 4.0, "end": 6.0, "text": "बार बार बार", "compression_ratio": 2.6, "avg_logprob": -0.2},
         {"start": 6.0, "end": 8.0, "text": "हिंग्लिश वाक्य", "no_speech_prob": 0.2, "avg_logprob": -1.3},
     ]
     cleaned = s1.deduplicate_consecutive_segments(segments)
     assert [seg["text"] for seg in cleaned] == ["आज हम सीखेंगे", "हिंग्लिश वाक्य"]
+
+
+def test_normalize_transcript_text_collapses_word_and_phrase_loops() -> None:
+    looped = "तो " * 30 + "बागा लिए " * 10 + "आज शुरू करते हैं"
+    cleaned = s1.normalize_transcript_text(looped)
+    assert cleaned == "तो तो बागा लिए बागा लिए आज शुरू करते हैं"
 
 
