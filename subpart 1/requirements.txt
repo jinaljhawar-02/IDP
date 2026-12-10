@@ -1,6 +1,9 @@
 # Core Audio Extraction & Hindi ASR (Subpart 1)
+--extra-index-url https://download.pytorch.org/whl/cpu
 yt-dlp>=2024.10.0
-faster-whisper>=1.0.3
+openai-whisper==20250625
+torch==2.6.0
+numpy>=1.26.0
 imageio-ffmpeg>=0.5.1
 
 # Evaluation (WER / CER)

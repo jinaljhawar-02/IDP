@@ -23,10 +23,12 @@ This folder contains the standalone **Subpart 1 (YouTube Audio Extraction + Hind
 ```bash
 cd "subpart 1"
 python -m venv .venv
-# Windows: .venv\Scripts\activate  |  Linux/Mac: source .venv/bin/activate
-pip install -r requirements.txt
+# Windows PowerShell (use python.exe -m directly to avoid ExecutionPolicy / pip.exe blocks):
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+# Linux / Mac:
+# source .venv/bin/activate && pip install -r requirements.txt
 ```
-> **No manual `ffmpeg` install needed:** `imageio-ffmpeg` is included as an automatic fallback if system `ffmpeg` is not on your `PATH`.
+> **No manual `ffmpeg` install needed:** `imageio-ffmpeg` is included as an automatic fallback if system `ffmpeg` is not on your `PATH`. Uses `openai-whisper` + `torch==2.6.0` for Windows Application Control compatibility.
 
 ## 2. Run on a Hindi YouTube Link
 ```bash

@@ -1,4 +1,7 @@
-"""Subpart 1: Hindi Speech-to-Text Transcription with Faster-Whisper.
+"""Subpart 1: Hindi Speech-to-Text Transcription with OpenAI Whisper.
+
+Uses `openai-whisper` by default (avoids PyAV/av DLL issues on Windows) and
+decodes normalized 16 kHz mono PCM WAV directly via stdlib `wave` + `numpy`.
 
 Shared Team Contract:
     extract_and_transcribe(youtube_url: str, ...) -> dict
@@ -7,22 +10,25 @@ Shared Team Contract:
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import re
 import tempfile
 import time
+import wave
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
 
 from src.audio_extractor import (
     AudioExtractionResult,
     convert_to_16k_mono_wav,
     download_youtube_audio,
+    resolve_ffmpeg_executable,
 )
 
-# Guard against duplicate OpenMP runtime errors common with CTranslate2 on Windows.
+# Guard against duplicate OpenMP runtime errors common on Windows.
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -66,138 +72,139 @@ def deduplicate_consecutive_segments(
     return cleaned
 
 
-def detect_device_and_compute_type(
-    device: Optional[str] = None,
-    compute_type: Optional[str] = None,
-) -> Tuple[str, str]:
-    """Select safe device and compute_type without requiring PyTorch."""
-    resolved_device = (device or os.getenv("WHISPER_DEVICE", "")).strip().lower()
-    if not resolved_device:
-        try:
-            import ctranslate2  # type: ignore
+def load_pcm16_wav_as_float32(wav_path: Path | str) -> Tuple[np.ndarray, float]:
+    """Load a 16 kHz mono 16-bit PCM WAV file into a float32 waveform array."""
+    path = Path(wav_path)
+    if not path.exists() or path.stat().st_size == 0:
+        raise FileNotFoundError(f"Audio file missing or empty: {path}")
 
-            resolved_device = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
-        except Exception:
-            resolved_device = "cpu"
+    with wave.open(str(path), "rb") as wf:
+        sample_rate = wf.getframerate()
+        num_channels = wf.getnchannels()
+        sample_width = wf.getsampwidth()
+        num_frames = wf.getnframes()
+        raw_bytes = wf.readframes(num_frames)
 
-    resolved_compute = (compute_type or os.getenv("WHISPER_COMPUTE_TYPE", "")).strip()
-    if not resolved_compute:
-        resolved_compute = "float16" if resolved_device == "cuda" else "int8"
+    if sample_width != 2:
+        raise ValueError(f"Expected 16-bit PCM WAV, got {sample_width * 8}-bit.")
 
-    return resolved_device, resolved_compute
+    audio = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+    if num_channels > 1:
+        audio = audio.reshape(-1, num_channels).mean(axis=1)
+
+    duration_sec = len(audio) / float(sample_rate) if sample_rate > 0 else 0.0
+    return audio, duration_sec
 
 
-def _has_onnxruntime() -> bool:
-    return importlib.util.find_spec("onnxruntime") is not None
+def detect_device(device: Optional[str] = None) -> str:
+    """Select CUDA if available, otherwise CPU."""
+    resolved = (device or os.getenv("WHISPER_DEVICE", "")).strip().lower()
+    if resolved:
+        return resolved
+
+    try:
+        import torch
+
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except Exception:
+        return "cpu"
+
+
+def _ensure_ffmpeg_on_path() -> None:
+    try:
+        ffmpeg_dir = str(Path(resolve_ffmpeg_executable()).parent)
+        current_path = os.environ.get("PATH", "")
+        if ffmpeg_dir not in current_path.split(os.pathsep):
+            os.environ["PATH"] = ffmpeg_dir + os.pathsep + current_path
+    except Exception:
+        pass
 
 
 class HindiWhisperTranscriber:
-    """Fault-tolerant Faster-Whisper wrapper tuned for Hindi & Hinglish YouTube audio."""
+    """Fault-tolerant OpenAI Whisper wrapper tuned for Hindi & Hinglish YouTube audio."""
 
     def __init__(
         self,
         model_size: str = "small",
         device: Optional[str] = None,
-        compute_type: Optional[str] = None,
         beam_size: int = 5,
     ) -> None:
         try:
-            from faster_whisper import WhisperModel  # type: ignore
-        except ImportError as exc:
+            import whisper  # type: ignore
+        except ModuleNotFoundError as exc:
             raise RuntimeError(
-                "faster-whisper is not installed. Run: pip install faster-whisper"
+                "openai-whisper is not installed. Run: python -m pip install openai-whisper"
             ) from exc
 
+        _ensure_ffmpeg_on_path()
         self.model_size = model_size
         self.beam_size = beam_size
-        self.device, self.compute_type = detect_device_and_compute_type(device, compute_type)
-        self.model = self._load_model_with_fallback(WhisperModel)
+        self.device = detect_device(device)
+        self.model = self._load_model_with_fallback(whisper)
 
-    def _load_model_with_fallback(self, whisper_model_cls: Any) -> Any:
-        """Load WhisperModel and fall back cleanly if requested compute_type is unsupported."""
-        candidates = [self.compute_type]
-        for fallback in ("int8", "float32"):
-            if fallback not in candidates:
-                candidates.append(fallback)
-
-        last_error: Optional[Exception] = None
-        for ctype in candidates:
-            try:
-                model = whisper_model_cls(
-                    self.model_size,
-                    device=self.device,
-                    compute_type=ctype,
-                )
-                self.compute_type = ctype
-                return model
-            except Exception as exc:
-                last_error = exc
-
-        if self.device != "cpu":
-            for ctype in ("int8", "float32"):
-                try:
-                    model = whisper_model_cls(
-                        self.model_size,
-                        device="cpu",
-                        compute_type=ctype,
-                    )
-                    self.device = "cpu"
-                    self.compute_type = ctype
-                    return model
-                except Exception as exc:
-                    last_error = exc
-
-        raise RuntimeError(f"Failed to load Whisper model '{self.model_size}': {last_error}")
+    def _load_model_with_fallback(self, whisper_mod: Any) -> Any:
+        try:
+            return whisper_mod.load_model(self.model_size, device=self.device)
+        except Exception as exc:
+            if self.device != "cpu":
+                self.device = "cpu"
+                return whisper_mod.load_model(self.model_size, device="cpu")
+            raise RuntimeError(
+                f"Failed to load OpenAI Whisper model '{self.model_size}': {exc}"
+            ) from exc
 
     def transcribe_audio_file(
         self,
         audio_path: Path | str,
         language: str = "hi",
-        use_vad: bool = True,
     ) -> Tuple[str, List[Dict[str, Any]], float]:
         """Transcribe an audio file to Hindi text and timestamped segments."""
-        path = Path(audio_path)
-        if not path.exists() or path.stat().st_size == 0:
-            raise FileNotFoundError(f"Audio file missing or empty: {path}")
+        waveform, detected_duration = load_pcm16_wav_as_float32(audio_path)
+        if waveform.size == 0:
+            return "", [], 0.0
 
-        vad_enabled = bool(use_vad and _has_onnxruntime())
-        transcribe_kwargs: Dict[str, Any] = {
-            "language": language,
-            "task": "transcribe",
-            "beam_size": self.beam_size,
-            "condition_on_previous_text": False,
-            "vad_filter": vad_enabled,
-        }
-        if vad_enabled:
-            transcribe_kwargs["vad_parameters"] = {"min_silence_duration_ms": 500}
+        use_fp16 = self.device == "cuda"
+        result = self.model.transcribe(
+            waveform,
+            language=language,
+            task="transcribe",
+            beam_size=self.beam_size,
+            fp16=use_fp16,
+            condition_on_previous_text=False,
+            verbose=False,
+        )
 
-        segments_iter, info = self.model.transcribe(str(path), **transcribe_kwargs)
         raw_segments = [
-            {"start": seg.start, "end": seg.end, "text": seg.text}
-            for seg in segments_iter
+            {
+                "start": seg.get("start", 0.0),
+                "end": seg.get("end", 0.0),
+                "text": seg.get("text", ""),
+            }
+            for seg in (result.get("segments") or [])
         ]
         cleaned_segments = deduplicate_consecutive_segments(raw_segments)
-        transcript = " ".join(seg["text"] for seg in cleaned_segments)
-        detected_duration = float(getattr(info, "duration", 0.0) or 0.0)
+        if cleaned_segments:
+            transcript = " ".join(seg["text"] for seg in cleaned_segments)
+        else:
+            transcript = normalize_transcript_text(str(result.get("text") or ""))
+
         return transcript, cleaned_segments, detected_duration
 
 
-_TRANSCRIBER_CACHE: Dict[Tuple[str, str, str], HindiWhisperTranscriber] = {}
+_TRANSCRIBER_CACHE: Dict[Tuple[str, str], HindiWhisperTranscriber] = {}
 
 
 def get_transcriber(
     model_size: str = "small",
     device: Optional[str] = None,
-    compute_type: Optional[str] = None,
 ) -> HindiWhisperTranscriber:
     """Return a cached Whisper transcriber instance."""
-    resolved_device, resolved_compute = detect_device_and_compute_type(device, compute_type)
-    key = (model_size, resolved_device, resolved_compute)
+    resolved_device = detect_device(device)
+    key = (model_size, resolved_device)
     if key not in _TRANSCRIBER_CACHE:
         _TRANSCRIBER_CACHE[key] = HindiWhisperTranscriber(
             model_size=model_size,
             device=resolved_device,
-            compute_type=resolved_compute,
         )
     return _TRANSCRIBER_CACHE[key]
 
@@ -209,7 +216,6 @@ def extract_and_transcribe(
     keep_audio: bool = False,
     output_dir: Path | str = "downloads",
     device: Optional[str] = None,
-    compute_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Public contract function for Subpart 1.
 
@@ -221,11 +227,7 @@ def extract_and_transcribe(
 
     try:
         extraction = download_youtube_audio(youtube_url, output_dir=output_dir)
-        transcriber = get_transcriber(
-            model_size=model_size,
-            device=device,
-            compute_type=compute_type,
-        )
+        transcriber = get_transcriber(model_size=model_size, device=device)
         transcript, segments, detected_duration = transcriber.transcribe_audio_file(
             extraction.audio_path,
             language=language,
@@ -261,7 +263,6 @@ def transcribe_local_file(
     model_size: str = "small",
     language: str = "hi",
     device: Optional[str] = None,
-    compute_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Transcribe a local audio/video file using the exact same output contract."""
     src_path = Path(audio_file)
@@ -273,11 +274,7 @@ def transcribe_local_file(
         wav_path = Path(tmp_dir) / "normalized.wav"
         convert_to_16k_mono_wav(src_path, wav_path)
 
-        transcriber = get_transcriber(
-            model_size=model_size,
-            device=device,
-            compute_type=compute_type,
-        )
+        transcriber = get_transcriber(model_size=model_size, device=device)
         transcript, segments, detected_duration = transcriber.transcribe_audio_file(
             wav_path,
             language=language,
@@ -301,7 +298,7 @@ def transcribe_local_file(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Subpart 1: YouTube Audio Extractor & Hindi Whisper Transcriber"
+        description="Subpart 1: YouTube Audio Extractor & Hindi OpenAI Whisper Transcriber"
     )
     source_group = parser.add_mutually_exclusive_group(required=True)
     source_group.add_argument("--url", type=str, help="YouTube video URL.")

@@ -100,3 +100,22 @@ def test_extract_and_transcribe_contract_and_cleanup(tmp_path: Path, monkeypatch
 def test_normalize_for_wer_strips_devanagari_and_ascii_punct() -> None:
     raw = "नमस्ते दोस्तों! आज हम (मशीन लर्निंग) सीखेंगे।"
     assert normalize_for_wer(raw) == "नमस्ते दोस्तों आज हम मशीन लर्निंग सीखेंगे"
+
+
+def test_load_pcm16_wav_as_float32(tmp_path: Path) -> None:
+    import array
+    import wave
+
+    wav_path = tmp_path / "tone.wav"
+    samples = array.array("h", [0, 16384, -16384, 32767])
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(samples.tobytes())
+
+    arr, duration = s1.load_pcm16_wav_as_float32(wav_path)
+    assert arr.shape == (4,)
+    assert str(arr.dtype) == "float32"
+    assert duration == pytest.approx(4 / 16000.0)
+
