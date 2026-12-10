@@ -121,7 +121,7 @@ def test_load_pcm16_wav_as_float32(tmp_path: Path) -> None:
 
 
 def test_normalize_transcript_text_strips_foreign_hallucination_scripts() -> None:
-    noisy = "नमस्ते दोस्तों ważा 歠ीट \ufffd machine learning 넘योन Не"
+    noisy = "नमस्ते दोस्तों ważा 歠ीट \ufffd अependhil बहुतBACK machine learning 넘योन Не"
     assert s1.normalize_transcript_text(noisy) == "नमस्ते दोस्तों machine learning"
 
 

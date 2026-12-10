@@ -34,6 +34,8 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 _WHITESPACE_RE = re.compile(r"\s+")
 # Keep ASCII printable chars, Devanagari (\u0900-\u097F), and common punctuation/dashes.
 _DISALLOWED_SCRIPT_RE = re.compile(r"[^\x20-\x7E\u0900-\u097F\u2013\u2014\u2018-\u201D]")
+_HAS_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_HAS_ASCII_ALPHA_RE = re.compile(r"[A-Za-z]")
 _SAMPLE_RATE = 16000
 _MAX_CHUNK_SECONDS = 180
 
@@ -67,23 +69,28 @@ def collapse_repeated_ngrams(text: str, max_repeats: int = 2) -> str:
     return " ".join(words)
 
 
+def _is_mixed_script_garbage(token: str) -> bool:
+    """Return True for hallucinated tokens mixing Devanagari and Latin letters."""
+    return bool(_HAS_DEVANAGARI_RE.search(token) and _HAS_ASCII_ALPHA_RE.search(token))
+
+
 def normalize_transcript_text(text: str) -> str:
-    """Drop foreign hallucination tokens, collapse whitespace, and cap loops."""
+    """Drop foreign/mixed-script hallucination tokens, collapse whitespace, and cap loops."""
     tokens = [
         tok
         for tok in _WHITESPACE_RE.split(text.strip())
-        if tok and not _DISALLOWED_SCRIPT_RE.search(tok)
+        if tok and not _DISALLOWED_SCRIPT_RE.search(tok) and not _is_mixed_script_garbage(tok)
     ]
     return collapse_repeated_ngrams(" ".join(tokens))
 
 
 def _is_low_quality_segment(seg: Dict[str, Any]) -> bool:
-    """Filter out obvious silence or high-compression-ratio loop hallucinations."""
+    """Filter out obvious music/applause or high-compression-ratio loop hallucinations."""
     no_speech_prob = float(seg.get("no_speech_prob", 0.0) or 0.0)
     avg_logprob = float(seg.get("avg_logprob", 0.0) or 0.0)
     compression_ratio = float(seg.get("compression_ratio", 1.0) or 1.0)
 
-    if no_speech_prob >= 0.85 and avg_logprob <= -0.9:
+    if no_speech_prob >= 0.65 and avg_logprob <= -0.85:
         return True
     if compression_ratio >= 2.4:
         return True
