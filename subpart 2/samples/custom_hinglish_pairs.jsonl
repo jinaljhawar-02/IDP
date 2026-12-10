@@ -1,0 +1,5 @@
+{"hi": "आज हम पायथन में मशीन लर्निंग मॉडल ट्रेन करना सीखेंगे।", "en": "Today we will learn how to train a machine learning model in Python."}
+{"hi": "अगर डेटासेट साफ नहीं होगा तो मॉडल की एक्यूरेसी कम हो जाएगी।", "en": "If the dataset is not clean, the model's accuracy will drop."}
+{"hi": "इस ट्यूटोरियल में हम हगिंग फेस ट्रांसफॉर्मर्स लाइब्रेरी का उपयोग करेंगे।", "en": "In this tutorial, we will use the Hugging Face Transformers library."}
+{"hi": "वीडियो को लाइक करें और कमेंट में अपने सवाल पूछें।", "en": "Like the video and ask your questions in the comments."}
+{"hi": "कोलैब पर फ्री जीपीयू इस्तेमाल करके आप मॉडल को आसानी से फाइन ट्यून कर सकते हैं।", "en": "You can easily fine-tune the model using the free GPU on Google Colab."}

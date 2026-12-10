@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Data, media, and model weights (never push >100MB binaries to GitHub)
+data/
+models/
+downloads/
+logs/
+*.wav
+*.mp3
+*.mp4
+*.m4a
+*.pt
+*.bin
+*.safetensors
+*.ckpt
+
+# Environment & IDE
+.env
+.DS_Store
+.vscode/
+.idea/

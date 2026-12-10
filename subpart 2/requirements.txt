@@ -1,0 +1,16 @@
+# Core ML & Translation (Subpart 2)
+torch>=2.1.0
+transformers>=4.41.0
+sentencepiece>=0.2.0
+sacremoses>=0.1.1
+accelerate>=0.30.0
+datasets>=2.19.0
+
+# Evaluation Metrics
+evaluate>=0.4.2
+sacrebleu>=2.4.2
+bert-score>=0.3.13
+
+# Testing & Utilities
+tqdm>=4.66.0
+pytest>=8.0.0
