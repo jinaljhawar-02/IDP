@@ -24,6 +24,12 @@ DEFAULT_CUSTOM_DIR = Path(__file__).resolve().parent.parent / "models" / "custom
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[।.!?])\s+|\n+")
 _WHITESPACE_RE = re.compile(r"\s+")
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+
+
+def has_devanagari(text: str) -> bool:
+    """Return True if `text` contains any Hindi/Devanagari characters."""
+    return bool(_DEVANAGARI_RE.search(text))
 
 
 def resolve_default_model_path() -> str:
@@ -119,12 +125,18 @@ class HindiToEnglishTranslator:
         )
 
     def translate_sentences(self, sentences: Iterable[str]) -> List[str]:
-        """Translate an iterable of Hindi sentences in batches."""
+        """Translate sentences containing Hindi while preserving pure English sentences as-is."""
         items = [normalize_text(s) for s in sentences if normalize_text(s)]
         if not items:
             return []
 
-        outputs: List[str] = []
+        results: List[str] = list(items)
+        hindi_indices = [idx for idx, text in enumerate(items) if has_devanagari(text)]
+        if not hindi_indices:
+            return results
+
+        hindi_items = [items[idx] for idx in hindi_indices]
+        translated_hindi: List[str] = []
         gen_kwargs = {
             "max_new_tokens": self.max_new_tokens,
             "num_beams": self.num_beams,
@@ -133,8 +145,8 @@ class HindiToEnglishTranslator:
             gen_kwargs["forced_bos_token_id"] = self._forced_bos_token_id
 
         with torch.no_grad():
-            for start in range(0, len(items), self.batch_size):
-                batch = items[start : start + self.batch_size]
+            for start in range(0, len(hindi_items), self.batch_size):
+                batch = hindi_items[start : start + self.batch_size]
                 encoded = self.tokenizer(
                     batch,
                     return_tensors="pt",
@@ -145,9 +157,12 @@ class HindiToEnglishTranslator:
 
                 generated = self.model.generate(**encoded, **gen_kwargs)
                 decoded = self.tokenizer.batch_decode(generated, skip_special_tokens=True)
-                outputs.extend(normalize_text(line) for line in decoded)
+                translated_hindi.extend(normalize_text(line) for line in decoded)
 
-        return outputs
+        for idx, translated_text in zip(hindi_indices, translated_hindi):
+            results[idx] = translated_text
+
+        return results
 
     def translate_text(self, hindi_text: str) -> str:
         """Translate a full Hindi transcript into a clean English transcript."""

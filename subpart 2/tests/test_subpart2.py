@@ -57,3 +57,44 @@ def test_prepare_data_dedup_filter_and_split(tmp_path: Path) -> None:
     train_s, val_s, test_s = prep.split_dataset(unique, val_ratio=0.1, test_ratio=0.1, seed=42)
     assert len(train_s) + len(val_s) + len(test_s) == 13
     assert len(val_s) >= 1 and len(test_s) >= 1
+
+
+def test_translate_sentences_keeps_pure_english_untouched() -> None:
+    class BatchDict(dict):
+        def to(self, device):
+            return self
+
+    class DummyTokenizer:
+        def __call__(self, batch, **kwargs):
+            return BatchDict({"input_ids": [[1, 2]] * len(batch)})
+
+        def batch_decode(self, generated, skip_special_tokens=True):
+            return ["Pizza here is great."] * len(generated)
+
+    class DummyModel:
+        def generate(self, **kwargs):
+            return [[1, 2]] * len(kwargs["input_ids"])
+
+    translator = s2.HindiToEnglishTranslator.__new__(s2.HindiToEnglishTranslator)
+    translator.device = "cpu"
+    translator.batch_size = 8
+    translator.max_input_length = 128
+    translator.max_new_tokens = 128
+    translator.num_beams = 1
+    translator._forced_bos_token_id = None
+    translator.tokenizer = DummyTokenizer()
+    translator.model = DummyModel()
+
+    out = translator.translate_sentences(
+        [
+            "We should totally go there on a date.",
+            "यहाँ का पिज़्ज़ा बहुत अच्छा है।",
+            "Weekend plans are sorted!",
+        ]
+    )
+    assert out == [
+        "We should totally go there on a date.",
+        "Pizza here is great.",
+        "Weekend plans are sorted!",
+    ]
+
