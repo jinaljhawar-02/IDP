@@ -119,3 +119,20 @@ def test_load_pcm16_wav_as_float32(tmp_path: Path) -> None:
     assert str(arr.dtype) == "float32"
     assert duration == pytest.approx(4 / 16000.0)
 
+
+def test_normalize_transcript_text_strips_foreign_hallucination_scripts() -> None:
+    noisy = "नमस्ते दोस्तों ważा 歠ीट \ufffd machine learning 넘योन Не"
+    assert s1.normalize_transcript_text(noisy) == "नमस्ते दोस्तों machine learning"
+
+
+def test_deduplicate_drops_low_confidence_and_high_compression_segments() -> None:
+    segments = [
+        {"start": 0.0, "end": 2.0, "text": "आज हम सीखेंगे", "no_speech_prob": 0.1, "avg_logprob": -0.3},
+        {"start": 2.0, "end": 4.0, "text": "म्यूजिक शोर", "no_speech_prob": 0.85, "avg_logprob": -1.1},
+        {"start": 4.0, "end": 6.0, "text": "बार बार बार", "compression_ratio": 3.0, "avg_logprob": -0.5},
+        {"start": 6.0, "end": 8.0, "text": "बकवास आउटपुट", "avg_logprob": -1.5},
+    ]
+    cleaned = s1.deduplicate_consecutive_segments(segments)
+    assert [seg["text"] for seg in cleaned] == ["आज हम सीखेंगे"]
+
+

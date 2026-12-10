@@ -32,23 +32,47 @@ from src.audio_extractor import (
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 _WHITESPACE_RE = re.compile(r"\s+")
+# Keep ASCII printable chars, Devanagari (\u0900-\u097F), and common punctuation/dashes.
+_DISALLOWED_SCRIPT_RE = re.compile(r"[^\x20-\x7E\u0900-\u097F\u2013\u2014\u2018-\u201D]")
 
 
 def normalize_transcript_text(text: str) -> str:
-    """Collapse excessive whitespace cleanly."""
-    return _WHITESPACE_RE.sub(" ", text).strip()
+    """Drop tokens containing broken/foreign hallucination chars and collapse whitespace."""
+    tokens = [
+        tok
+        for tok in _WHITESPACE_RE.split(text.strip())
+        if tok and not _DISALLOWED_SCRIPT_RE.search(tok)
+    ]
+    return " ".join(tokens)
+
+
+def _is_low_quality_segment(seg: Dict[str, Any]) -> bool:
+    """Filter out music/silence hallucinations using Whisper segment confidence stats."""
+    no_speech_prob = float(seg.get("no_speech_prob", 0.0) or 0.0)
+    avg_logprob = float(seg.get("avg_logprob", 0.0) or 0.0)
+    compression_ratio = float(seg.get("compression_ratio", 1.0) or 1.0)
+
+    if no_speech_prob >= 0.75 and avg_logprob <= -0.8:
+        return True
+    if "avg_logprob" in seg and avg_logprob <= -1.2:
+        return True
+    if compression_ratio >= 2.6:
+        return True
+    return False
 
 
 def deduplicate_consecutive_segments(
     segments: List[Dict[str, Any]],
     max_consecutive_repeats: int = 2,
 ) -> List[Dict[str, Any]]:
-    """Drop Whisper silence-loop hallucinations where identical text repeats."""
+    """Drop low-confidence segments and Whisper silence-loop hallucinations."""
     cleaned: List[Dict[str, Any]] = []
     prev_text = ""
     repeat_count = 0
 
     for seg in segments:
+        if _is_low_quality_segment(seg):
+            continue
         text = normalize_transcript_text(str(seg.get("text", "")))
         if not text:
             continue
@@ -127,7 +151,7 @@ class HindiWhisperTranscriber:
         self,
         model_size: str = "small",
         device: Optional[str] = None,
-        beam_size: int = 5,
+        beam_size: Optional[int] = None,
     ) -> None:
         try:
             import whisper  # type: ignore
@@ -138,8 +162,9 @@ class HindiWhisperTranscriber:
 
         _ensure_ffmpeg_on_path()
         self.model_size = model_size
-        self.beam_size = beam_size
         self.device = detect_device(device)
+        # Use greedy decoding on CPU for ~3-5x speedup; beam search on GPU.
+        self.beam_size = beam_size if beam_size is not None else (5 if self.device == "cuda" else 1)
         self.model = self._load_model_with_fallback(whisper)
 
     def _load_model_with_fallback(self, whisper_mod: Any) -> Any:
@@ -156,29 +181,42 @@ class HindiWhisperTranscriber:
     def transcribe_audio_file(
         self,
         audio_path: Path | str,
-        language: str = "hi",
+        language: Optional[str] = "hi",
     ) -> Tuple[str, List[Dict[str, Any]], float]:
-        """Transcribe an audio file to Hindi text and timestamped segments."""
+        """Transcribe an audio file to text and timestamped segments."""
         waveform, detected_duration = load_pcm16_wav_as_float32(audio_path)
         if waveform.size == 0:
             return "", [], 0.0
 
         use_fp16 = self.device == "cuda"
-        result = self.model.transcribe(
-            waveform,
-            language=language,
-            task="transcribe",
-            beam_size=self.beam_size,
-            fp16=use_fp16,
-            condition_on_previous_text=False,
-            verbose=False,
-        )
+        whisper_lang = None if not language or language.lower() == "auto" else language
+        transcribe_kwargs: Dict[str, Any] = {
+            "task": "transcribe",
+            "fp16": use_fp16,
+            "temperature": (0.0, 0.2),
+            "compression_ratio_threshold": 2.4,
+            "logprob_threshold": -1.0,
+            "no_speech_threshold": 0.6,
+            "condition_on_previous_text": False,
+            "verbose": False,
+        }
+        if whisper_lang is not None:
+            transcribe_kwargs["language"] = whisper_lang
+        if self.beam_size > 1:
+            transcribe_kwargs["beam_size"] = self.beam_size
+        else:
+            transcribe_kwargs["best_of"] = 1
+
+        result = self.model.transcribe(waveform, **transcribe_kwargs)
 
         raw_segments = [
             {
                 "start": seg.get("start", 0.0),
                 "end": seg.get("end", 0.0),
                 "text": seg.get("text", ""),
+                "no_speech_prob": seg.get("no_speech_prob", 0.0),
+                "avg_logprob": seg.get("avg_logprob", 0.0),
+                "compression_ratio": seg.get("compression_ratio", 1.0),
             }
             for seg in (result.get("segments") or [])
         ]
