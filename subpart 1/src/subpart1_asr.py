@@ -47,16 +47,14 @@ def normalize_transcript_text(text: str) -> str:
 
 
 def _is_low_quality_segment(seg: Dict[str, Any]) -> bool:
-    """Filter out music/silence hallucinations using Whisper segment confidence stats."""
+    """Filter out obvious silence/loop hallucinations without dropping real speech."""
     no_speech_prob = float(seg.get("no_speech_prob", 0.0) or 0.0)
     avg_logprob = float(seg.get("avg_logprob", 0.0) or 0.0)
     compression_ratio = float(seg.get("compression_ratio", 1.0) or 1.0)
 
-    if no_speech_prob >= 0.75 and avg_logprob <= -0.8:
+    if no_speech_prob >= 0.85 and avg_logprob <= -0.9:
         return True
-    if "avg_logprob" in seg and avg_logprob <= -1.2:
-        return True
-    if compression_ratio >= 2.6:
+    if compression_ratio >= 2.8 and avg_logprob <= -0.8:
         return True
     return False
 
