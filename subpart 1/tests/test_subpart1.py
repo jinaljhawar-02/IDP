@@ -1,0 +1,102 @@
+"""Unit tests for Subpart 1 (Audio extraction, Whisper wrapper, and WER normalization)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from eval.eval_whisper import normalize_for_wer
+from src import audio_extractor as ae
+from src import subpart1_asr as s1
+
+
+@pytest.mark.parametrize(
+    "valid_url",
+    [
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://youtu.be/dQw4w9WgXcQ",
+        "https://youtube.com/shorts/abc123XYZ",
+        "https://m.youtube.com/live/xyz987",
+    ],
+)
+def test_validate_youtube_url_accepts_valid_urls(valid_url: str) -> None:
+    assert ae.validate_youtube_url(valid_url) == valid_url
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "",
+        "not-a-url",
+        "ftp://youtube.com/watch?v=123",
+        "https://vimeo.com/12345",
+        "https://www.youtube.com/watch",
+        "https://youtu.be/",
+    ],
+)
+def test_validate_youtube_url_rejects_invalid_urls(bad_url: str) -> None:
+    with pytest.raises(ValueError):
+        ae.validate_youtube_url(bad_url)
+
+
+def test_deduplicate_consecutive_segments_caps_hallucination_loops() -> None:
+    segments = [
+        {"start": 0.0, "end": 1.0, "text": "नमस्ते दोस्तों"},
+        {"start": 1.0, "end": 2.0, "text": "धन्यवाद"},
+        {"start": 2.0, "end": 3.0, "text": "धन्यवाद"},
+        {"start": 3.0, "end": 4.0, "text": "धन्यवाद"},
+        {"start": 4.0, "end": 5.0, "text": "धन्यवाद"},
+        {"start": 5.0, "end": 6.0, "text": "आज का टॉपिक शुरू करते हैं"},
+    ]
+    cleaned = s1.deduplicate_consecutive_segments(segments, max_consecutive_repeats=2)
+    texts = [seg["text"] for seg in cleaned]
+    assert texts == [
+        "नमस्ते दोस्तों",
+        "धन्यवाद",
+        "धन्यवाद",
+        "आज का टॉपिक शुरू करते हैं",
+    ]
+
+
+def test_extract_and_transcribe_contract_and_cleanup(tmp_path: Path, monkeypatch) -> None:
+    fake_wav = tmp_path / "audio_test.wav"
+    fake_wav.write_bytes(b"RIFF0000WAVE")
+
+    def fake_download(url: str, output_dir: Path | str = "downloads") -> ae.AudioExtractionResult:
+        return ae.AudioExtractionResult(
+            video_id="vid123",
+            title="Hindi ML Tutorial",
+            duration_sec=10.0,
+            audio_path=fake_wav,
+        )
+
+    class DummyTranscriber:
+        def transcribe_audio_file(self, audio_path: Path | str, language: str = "hi"):
+            assert Path(audio_path).exists()
+            assert language == "hi"
+            return (
+                "नमस्ते दोस्तों आज हम सीखेंगे",
+                [{"start": 0.0, "end": 3.0, "text": "नमस्ते दोस्तों आज हम सीखेंगे"}],
+                10.0,
+            )
+
+    monkeypatch.setattr(s1, "download_youtube_audio", fake_download)
+    monkeypatch.setattr(s1, "get_transcriber", lambda **kwargs: DummyTranscriber())
+
+    result = s1.extract_and_transcribe(
+        "https://www.youtube.com/watch?v=vid123",
+        keep_audio=False,
+        output_dir=tmp_path,
+    )
+    assert result["video_id"] == "vid123"
+    assert result["title"] == "Hindi ML Tutorial"
+    assert result["language"] == "hi"
+    assert result["hindi_transcript"] == "नमस्ते दोस्तों आज हम सीखेंगे"
+    assert len(result["segments"]) == 1
+    assert not fake_wav.exists()
+
+
+def test_normalize_for_wer_strips_devanagari_and_ascii_punct() -> None:
+    raw = "नमस्ते दोस्तों! आज हम (मशीन लर्निंग) सीखेंगे।"
+    assert normalize_for_wer(raw) == "नमस्ते दोस्तों आज हम मशीन लर्निंग सीखेंगे"
