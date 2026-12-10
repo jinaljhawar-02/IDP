@@ -142,13 +142,13 @@ def test_normalize_transcript_text_collapses_word_and_phrase_loops() -> None:
     assert cleaned == "तो तो बागा लिए बागा लिए आज शुरू करते हैं"
 
 
-def test_transcribe_audio_file_preserves_english_windows(tmp_path: Path, monkeypatch) -> None:
+def test_transcribe_audio_file_chunks_long_audio_cleanly(tmp_path: Path, monkeypatch) -> None:
     import array
     import wave
 
-    wav_path = tmp_path / "mixed.wav"
-    # 31 seconds of silence PCM -> 2 chunks (30s + 1s)
-    samples = array.array("h", [0] * (16000 * 31))
+    wav_path = tmp_path / "long.wav"
+    # 181 seconds of PCM -> 2 chunks (180s + 1s)
+    samples = array.array("h", [0] * (16000 * 181))
     with wave.open(str(wav_path), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
@@ -162,27 +162,18 @@ def test_transcribe_audio_file_preserves_english_windows(tmp_path: Path, monkeyp
     transcriber.model = object()
 
     langs_seen = []
-    prompts_seen = []
-    call_idx = {"n": 0}
 
-    def fake_detect(chunk_waveform, default_lang="hi"):
-        call_idx["n"] += 1
-        return "en" if call_idx["n"] == 1 else "hi"
-
-    def fake_window(waveform, lang, use_hinglish_prompt):
+    def fake_window(waveform, lang, initial_prompt=None):
         langs_seen.append(lang)
-        prompts_seen.append(use_hinglish_prompt)
-        text = "We should go there." if lang == "en" else "यहाँ का पिज़्ज़ा अच्छा है।"
+        text = "नमस्ते दोस्तों।" if len(langs_seen) == 1 else "यहाँ का पिज़्ज़ा अच्छा है।"
         return {"segments": [{"start": 0.0, "end": 1.0, "text": text}]}
 
-    monkeypatch.setattr(transcriber, "_detect_chunk_language", fake_detect)
     monkeypatch.setattr(transcriber, "_transcribe_window", fake_window)
 
     transcript, segments, duration = transcriber.transcribe_audio_file(wav_path, language="hi")
-    assert langs_seen == ["en", "hi"]
-    assert prompts_seen == [True, True]
-    assert transcript == "We should go there. यहाँ का पिज़्ज़ा अच्छा है।"
-    assert segments[1]["start"] == pytest.approx(30.0)
+    assert langs_seen == ["hi", "hi"]
+    assert transcript == "नमस्ते दोस्तों। यहाँ का पिज़्ज़ा अच्छा है।"
+    assert segments[1]["start"] == pytest.approx(180.0)
 
 
 

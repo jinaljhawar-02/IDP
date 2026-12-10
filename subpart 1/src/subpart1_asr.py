@@ -34,12 +34,8 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 _WHITESPACE_RE = re.compile(r"\s+")
 # Keep ASCII printable chars, Devanagari (\u0900-\u097F), and common punctuation/dashes.
 _DISALLOWED_SCRIPT_RE = re.compile(r"[^\x20-\x7E\u0900-\u097F\u2013\u2014\u2018-\u201D]")
-_HINGLISH_INITIAL_PROMPT = (
-    "नमस्ते दोस्तों, today we are talking in Hindi and English. "
-    "Keep English words and sentences in English, and Hindi in Devanagari."
-)
 _SAMPLE_RATE = 16000
-_CHUNK_SECONDS = 30
+_MAX_CHUNK_SECONDS = 180
 
 
 def collapse_repeated_ngrams(text: str, max_repeats: int = 2) -> str:
@@ -211,33 +207,13 @@ class HindiWhisperTranscriber:
                 f"Failed to load OpenAI Whisper model '{self.model_size}': {exc}"
             ) from exc
 
-    def _detect_chunk_language(self, chunk_waveform: np.ndarray, default_lang: str) -> str:
-        """Detect whether a 30s audio window is predominantly English or Hindi."""
-        try:
-            import whisper  # type: ignore
-
-            padded = whisper.pad_or_trim(chunk_waveform)
-            n_mels = getattr(getattr(self.model, "dims", None), "n_mels", 80)
-            mel = whisper.log_mel_spectrogram(padded, n_mels=n_mels).to(self.model.device)
-            _, probs = self.model.detect_language(mel)
-            if probs:
-                en_prob = float(probs.get("en", 0.0))
-                hi_prob = float(probs.get("hi", 0.0))
-                if en_prob >= 0.45 and en_prob > hi_prob:
-                    return "en"
-                if hi_prob > 0.0:
-                    return "hi"
-        except Exception:
-            pass
-        return default_lang
-
     def _transcribe_window(
         self,
         waveform: np.ndarray,
         lang: Optional[str],
-        use_hinglish_prompt: bool,
+        initial_prompt: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Run Whisper on a single waveform slice with optional Hinglish prompt."""
+        """Run Whisper on an audio buffer letting Whisper handle 30s seek alignment."""
         use_fp16 = self.device == "cuda"
         transcribe_kwargs: Dict[str, Any] = {
             "task": "transcribe",
@@ -250,8 +226,8 @@ class HindiWhisperTranscriber:
         }
         if lang is not None:
             transcribe_kwargs["language"] = lang
-        if use_hinglish_prompt and lang != "en":
-            transcribe_kwargs["initial_prompt"] = _HINGLISH_INITIAL_PROMPT
+        if initial_prompt:
+            transcribe_kwargs["initial_prompt"] = initial_prompt
         if self.beam_size > 1:
             transcribe_kwargs["beam_size"] = self.beam_size
 
@@ -261,9 +237,9 @@ class HindiWhisperTranscriber:
         self,
         audio_path: Path | str,
         language: Optional[str] = "hi",
-        preserve_english: bool = True,
+        initial_prompt: Optional[str] = None,
     ) -> Tuple[str, List[Dict[str, Any]], float]:
-        """Transcribe audio, keeping English segments in English when preserve_english=True."""
+        """Transcribe audio cleanly using Whisper's native seek-based windowing."""
         waveform, detected_duration = load_pcm16_wav_as_float32(audio_path)
         if waveform.size == 0:
             return "", [], 0.0
@@ -272,54 +248,33 @@ class HindiWhisperTranscriber:
         raw_segments: List[Dict[str, Any]] = []
         fallback_texts: List[str] = []
 
-        if preserve_english and requested_lang in {"hi", None}:
-            chunk_samples = _SAMPLE_RATE * _CHUNK_SECONDS
-            for start_idx in range(0, len(waveform), chunk_samples):
-                chunk = waveform[start_idx : start_idx + chunk_samples]
-                if chunk.size < int(_SAMPLE_RATE * 0.25):
-                    continue
-                offset_sec = start_idx / float(_SAMPLE_RATE)
-                chunk_lang = self._detect_chunk_language(chunk, default_lang=requested_lang or "hi")
-                result = self._transcribe_window(
-                    chunk,
-                    lang=chunk_lang,
-                    use_hinglish_prompt=True,
-                )
-                segs = result.get("segments") or []
-                if segs:
-                    for seg in segs:
-                        raw_segments.append(
-                            {
-                                "start": float(seg.get("start", 0.0)) + offset_sec,
-                                "end": float(seg.get("end", 0.0)) + offset_sec,
-                                "text": seg.get("text", ""),
-                                "no_speech_prob": seg.get("no_speech_prob", 0.0),
-                                "avg_logprob": seg.get("avg_logprob", 0.0),
-                                "compression_ratio": seg.get("compression_ratio", 1.0),
-                            }
-                        )
-                else:
-                    text_part = normalize_transcript_text(str(result.get("text") or ""))
-                    if text_part:
-                        fallback_texts.append(text_part)
-        else:
+        # Only split ultra-long recordings into 3-minute chunks to bound RAM usage;
+        # within each chunk, Whisper aligns 30s seeks on natural segment boundaries.
+        chunk_samples = _SAMPLE_RATE * _MAX_CHUNK_SECONDS
+        for start_idx in range(0, len(waveform), chunk_samples):
+            chunk = waveform[start_idx : start_idx + chunk_samples]
+            if chunk.size < int(_SAMPLE_RATE * 0.25):
+                continue
+            offset_sec = start_idx / float(_SAMPLE_RATE)
             result = self._transcribe_window(
-                waveform,
+                chunk,
                 lang=requested_lang,
-                use_hinglish_prompt=preserve_english,
+                initial_prompt=initial_prompt,
             )
-            for seg in (result.get("segments") or []):
-                raw_segments.append(
-                    {
-                        "start": seg.get("start", 0.0),
-                        "end": seg.get("end", 0.0),
-                        "text": seg.get("text", ""),
-                        "no_speech_prob": seg.get("no_speech_prob", 0.0),
-                        "avg_logprob": seg.get("avg_logprob", 0.0),
-                        "compression_ratio": seg.get("compression_ratio", 1.0),
-                    }
-                )
-            if not raw_segments:
+            segs = result.get("segments") or []
+            if segs:
+                for seg in segs:
+                    raw_segments.append(
+                        {
+                            "start": float(seg.get("start", 0.0)) + offset_sec,
+                            "end": float(seg.get("end", 0.0)) + offset_sec,
+                            "text": seg.get("text", ""),
+                            "no_speech_prob": seg.get("no_speech_prob", 0.0),
+                            "avg_logprob": seg.get("avg_logprob", 0.0),
+                            "compression_ratio": seg.get("compression_ratio", 1.0),
+                        }
+                    )
+            else:
                 text_part = normalize_transcript_text(str(result.get("text") or ""))
                 if text_part:
                     fallback_texts.append(text_part)
