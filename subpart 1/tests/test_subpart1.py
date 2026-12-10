@@ -128,9 +128,9 @@ def test_normalize_transcript_text_strips_foreign_hallucination_scripts() -> Non
 def test_deduplicate_drops_low_confidence_and_high_compression_segments() -> None:
     segments = [
         {"start": 0.0, "end": 2.0, "text": "आज हम सीखेंगे", "no_speech_prob": 0.1, "avg_logprob": -0.3},
-        {"start": 2.0, "end": 4.0, "text": "म्यूजिक शोर", "no_speech_prob": 0.90, "avg_logprob": -1.1},
-        {"start": 4.0, "end": 6.0, "text": "बार बार बार", "compression_ratio": 2.6, "avg_logprob": -0.2},
-        {"start": 6.0, "end": 8.0, "text": "हिंग्लिश वाक्य", "no_speech_prob": 0.2, "avg_logprob": -1.3},
+        {"start": 2.0, "end": 4.0, "text": "म्यूजिक शोर", "no_speech_prob": 0.95, "avg_logprob": -1.2},
+        {"start": 4.0, "end": 6.0, "text": "बार बार बार", "compression_ratio": 3.5, "avg_logprob": -0.2},
+        {"start": 6.0, "end": 8.0, "text": "हिंग्लिश वाक्य", "no_speech_prob": 0.70, "avg_logprob": -0.9},
     ]
     cleaned = s1.deduplicate_consecutive_segments(segments)
     assert [seg["text"] for seg in cleaned] == ["आज हम सीखेंगे", "हिंग्लिश वाक्य"]
@@ -147,8 +147,8 @@ def test_transcribe_audio_file_chunks_long_audio_cleanly(tmp_path: Path, monkeyp
     import wave
 
     wav_path = tmp_path / "long.wav"
-    # 181 seconds of PCM -> 2 chunks (180s + 1s)
-    samples = array.array("h", [0] * (16000 * 181))
+    # 901 seconds of PCM -> 2 chunks (900s + 1s)
+    samples = array.array("h", [0] * (16000 * 901))
     with wave.open(str(wav_path), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
@@ -173,7 +173,7 @@ def test_transcribe_audio_file_chunks_long_audio_cleanly(tmp_path: Path, monkeyp
     transcript, segments, duration = transcriber.transcribe_audio_file(wav_path, language="hi")
     assert langs_seen == ["hi", "hi"]
     assert transcript == "नमस्ते दोस्तों। यहाँ का पिज़्ज़ा अच्छा है।"
-    assert segments[1]["start"] == pytest.approx(180.0)
+    assert segments[1]["start"] == pytest.approx(900.0)
 
 
 

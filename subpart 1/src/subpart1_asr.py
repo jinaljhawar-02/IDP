@@ -37,7 +37,7 @@ _DISALLOWED_SCRIPT_RE = re.compile(r"[^\x20-\x7E\u0900-\u097F\u2013\u2014\u2018-
 _HAS_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 _HAS_ASCII_ALPHA_RE = re.compile(r"[A-Za-z]")
 _SAMPLE_RATE = 16000
-_MAX_CHUNK_SECONDS = 180
+_MAX_CHUNK_SECONDS = 900
 
 
 def collapse_repeated_ngrams(text: str, max_repeats: int = 2) -> str:
@@ -85,14 +85,14 @@ def normalize_transcript_text(text: str) -> str:
 
 
 def _is_low_quality_segment(seg: Dict[str, Any]) -> bool:
-    """Filter out obvious music/applause or high-compression-ratio loop hallucinations."""
+    """Filter out only extreme silence/runaway-loop hallucinations so speech is never dropped."""
     no_speech_prob = float(seg.get("no_speech_prob", 0.0) or 0.0)
     avg_logprob = float(seg.get("avg_logprob", 0.0) or 0.0)
     compression_ratio = float(seg.get("compression_ratio", 1.0) or 1.0)
 
-    if no_speech_prob >= 0.65 and avg_logprob <= -0.85:
+    if no_speech_prob >= 0.92 and avg_logprob <= -1.15:
         return True
-    if compression_ratio >= 2.4:
+    if compression_ratio >= 3.2:
         return True
     return False
 
@@ -228,7 +228,7 @@ class HindiWhisperTranscriber:
             "compression_ratio_threshold": 2.4,
             "logprob_threshold": -1.0,
             "no_speech_threshold": 0.6,
-            "condition_on_previous_text": False,
+            "condition_on_previous_text": True,
             "verbose": False,
         }
         if lang is not None:
